@@ -1,0 +1,114 @@
+version: "3.9"
+
+services:
+  rabbitmq:
+    image: rabbitmq:4-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "Quies12!"
+    ports:
+      - "1433:1433"
+    volumes:
+      - sql_data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P 'Quies12!' -Q 'SELECT 1' || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 25
+      start_period: 40s
+
+  sql-init:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: sql-init
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+    volumes:
+      - ./sql:/sql
+    entrypoint: >
+      /bin/bash -c "
+      /opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P 'Quies12!' -i /sql/init.sql &&
+      /opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P 'Quies12!' -i /sql/orderdb.sql &&
+      /opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P 'Quies12!' -i /sql/paymentdb.sql &&
+      /opt/mssql-tools18/bin/sqlcmd -C -S sqlserver -U sa -P 'Quies12!' -i /sql/notificationdb.sql
+      "
+    restart: "no"
+
+  order-service:
+    build: ./order-service
+    container_name: order-service
+    ports:
+      - "3001:3001"
+    env_file:
+      - .env
+    environment:
+      DB_NAME: OrderDb
+      PORT: 3001
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      sqlserver:
+        condition: service_healthy
+      sql-init:
+        condition: service_completed_successfully
+
+  payment-service:
+    build: ./payment-service
+    container_name: payment-service
+    env_file:
+      - .env
+    environment:
+      DB_NAME: PaymentDb
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      sqlserver:
+        condition: service_healthy
+      sql-init:
+        condition: service_completed_successfully
+
+  notification-service:
+    build: ./notification-service
+    container_name: notification-service
+    env_file:
+      - .env
+    environment:
+      DB_NAME: NotificationDb
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      sqlserver:
+        condition: service_healthy
+      sql-init:
+        condition: service_completed_successfully
+
+  order-status-service:
+    build: ./order-status-service
+    container_name: order-status-service
+    env_file:
+      - .env
+    environment:
+      DB_NAME: OrderDb
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      sqlserver:
+        condition: service_healthy
+      sql-init:
+        condition: service_completed_successfully
+
+volumes:
+  sql_data:
